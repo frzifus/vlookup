@@ -28,6 +28,10 @@
 - [Command Reference](#command-reference)
   - [vlookup](#vlookup-1)
   - [crawler](#crawler)
+- [Library Usage](#library-usage)
+  - [MAC Vendor Lookup](#mac-vendor-lookup)
+  - [ARP Cache Parsing](#arp-cache-parsing)
+  - [Active ARP Discovery](#active-arp-discovery)
 - [Database Management](#database-management)
 - [Comparison with Similar Tools](#comparison-with-similar-tools)
 - [Troubleshooting](#troubleshooting)
@@ -483,6 +487,110 @@ Database download utility for updating IEEE vendor databases.
 - **Large (OUI)**: ~2.7M entries, most comprehensive
 - **Medium (MAM)**: ~380K entries, moderate coverage
 - **Small (OUI36)**: ~390K entries, minimal size
+
+## Library Usage
+
+The `pkg/macpack`, `pkg/tables`, and `pkg/arp` packages can be imported directly from Go programs.
+
+### MAC Vendor Lookup
+
+Load the embedded IEEE OUI table from `pkg/tables` (or substitute `macpack.WithLocalSource` / `macpack.WithRemoteSource`) and look up a manufacturer by MAC address:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path"
+
+	"github.com/frzifus/vlookup/pkg/macpack"
+	"github.com/frzifus/vlookup/pkg/tables"
+)
+
+func main() {
+	fs := tables.Get()
+	f, err := fs.Open(path.Base(macpack.RemoteIeeeMACLarge))
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+
+	mp, err := macpack.New(macpack.WithReaderSource(f))
+	if err != nil {
+		panic(err)
+	}
+
+	if org := mp.Get("aa:bb:cc:dd:ee:ff"); org != nil {
+		fmt.Printf("Vendor: %s, Address: %s\n", org.Name, org.Address)
+	}
+}
+```
+
+### ARP Cache Parsing
+
+Parse `/proc/net/arp` passively on Linux (no root required). `arp.ParseEntries` accepts any `io.Reader`:
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/frzifus/vlookup/pkg/arp"
+)
+
+func main() {
+	entries := arp.ParseEntries(arp.FromCache()) // arp.FromCache is Linux-only
+	for _, e := range entries {
+		fmt.Printf("IP: %s, MAC: %s\n", e.Address, e.Mac)
+	}
+}
+```
+
+### Active ARP Discovery
+
+Send ARP probes on a network interface (requires `CAP_NET_RAW` / root on Linux):
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"time"
+
+	"github.com/frzifus/vlookup/pkg/arp"
+)
+
+func main() {
+	iface, err := net.InterfaceByName("eth0")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	discovery, err := arp.NewDiscovery(iface, arp.WithLogger(log.Default()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer discovery.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	results := make(chan arp.Entry)
+	go func() {
+		for entry := range results {
+			fmt.Printf("IP: %s, MAC: %s\n", entry.Address, entry.Mac)
+		}
+	}()
+
+	if err := discovery.Find(ctx, results); err != nil {
+		log.Fatal(err)
+	}
+}
+```
 
 ## Database Management
 
